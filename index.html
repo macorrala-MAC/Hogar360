@@ -285,9 +285,13 @@ const CATS=[
 const SEGTIPOS=['Vehículo','Gastos médicos','Vida','Casa y contenido','Otro'];
 
 /* ---------- estado y persistencia ---------- */
-const KEYS=['catalogos','agenda','tarjetas','super','recetas','tareas','inventario','manthogar','vehiculos','servveh','seguros','colegiaturas','concil','medico','fichamed','documentos','bienes'];
+const KEYS=['catalogos','agenda','tarjetas','super','recetas','tareas','inventario','manthogar','vehiculos','servveh','seguros','colegiaturas','concil','medico','fichamed','documentos','bienes','proyectados'];
 const S={};
-const LS='hogar360:v1:';
+/* Cada usuario tiene su espacio. La cuenta principal (la que permiten las reglas en "hogar/") conserva sus datos;
+   las demás usan "usuarios/<uid>/hogar/" y su propia copia local en el equipo. */
+const LS_PRINCIPAL='hogar360:v1:';
+let LS=(()=>{try{return localStorage.getItem('hogar360:espacio')||LS_PRINCIPAL}catch(e){return LS_PRINCIPAL}})();
+let RUTA='hogar/';
 let DB=null,DL=null,READONLY=false,NEED_RENDER=false;
 const lsGet=k=>{try{const v=localStorage.getItem(LS+k);return v?JSON.parse(v):null}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(LS+k,JSON.stringify(v))}catch(e){}};
@@ -297,7 +301,7 @@ S.tarjetas.forEach(c=>ensureMov(c.id));
 const hasData=v=>Array.isArray(v)?v.length>0:!!v&&Object.keys(v).length>0;
 const cat=k=>(S.catalogos&&S.catalogos[k])||CAT_DEF[k];
 function catSet(k,val){if(!S.catalogos||Array.isArray(S.catalogos))S.catalogos={};S.catalogos[k]=val;save('catalogos')}
-const VER='v36';
+const VER='v38';
 function setSync(t){const e=$('#sync');if(e)e.textContent=t+' · '+VER}
 const BROWSER_DL={save:o=>new Promise((ok,no)=>{try{const d=o.data,isT=typeof d==='string';const b=new Blob([d],{type:/\.pdf$/i.test(o.filename)?'application/pdf':isT?'text/plain;charset=utf-8':'application/octet-stream'});const u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download=o.filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);ok()}catch(e){no(e)}})};
 const W={};
@@ -310,13 +314,13 @@ function save(k){
 }
 async function flush(k){
   const w=W[k];if(w.busy)return;w.busy=true;
-  try{while(w.dirty){w.dirty=false;await DB.doc('hogar/'+k).set({items:clone(S[k]),v:Date.now()})}setSync('Guardado')}
+  try{while(w.dirty){w.dirty=false;await DB.doc(RUTA+k).set({items:clone(S[k]),v:Date.now()})}setSync('Guardado')}
   catch(e){setSync('No se pudo guardar');toast('No se pudo guardar en la nube. Intenta de nuevo.')}
   finally{w.busy=false}
 }
 const seeded={};
 function subscribe(k){
-  DB.doc('hogar/'+k).onSnapshot(snap=>{
+  DB.doc(RUTA+k).onSnapshot(snap=>{
     if(snap.metadata&&snap.metadata.hasPendingWrites)return;
     if(snap.exists){const d=snap.data();if(d&&d.items!=null){S[k]=clone(d.items);lsSet(k,S[k]);if(k==='tarjetas')S.tarjetas.forEach(c=>watchMov(c.id));softRender()}}
     else if(!seeded[k]){seeded[k]=true;const loc=lsGet(k);if(hasData(loc)){S[k]=loc;save(k)}}
@@ -324,7 +328,7 @@ function subscribe(k){
 }
 const movSub={};
 function watchMov(id){const k='mov_'+id;ensureMov(id);if(DB&&!movSub[k]){movSub[k]=1;subscribe(k)}}
-function dropMov(id){const k='mov_'+id;delete S[k];try{localStorage.removeItem(LS+k)}catch(e){}if(DB)DB.doc('hogar/'+k).delete().catch(()=>{})}
+function dropMov(id){const k='mov_'+id;delete S[k];try{localStorage.removeItem(LS+k)}catch(e){}if(DB)DB.doc(RUTA+k).delete().catch(()=>{})}
 function loginGate(auth){
   return new Promise(res=>{
     const o=document.createElement('div');
@@ -340,6 +344,27 @@ function loginGate(auth){
     f.e.focus();
   });
 }
+function usarEspacio(pref){
+  try{localStorage.setItem('hogar360:espacio',pref)}catch(e){}
+  if(pref===LS)return;
+  LS=pref;
+  Object.keys(S).filter(k=>k.startsWith('mov_')).forEach(k=>delete S[k]);
+  KEYS.forEach(k=>{const v=lsGet(k);S[k]=v!=null?v:(k==='catalogos'?{}:[])});
+  S.tarjetas.forEach(c=>ensureMov(c.id));
+  render();
+}
+async function elegirEspacio(db,uid){
+  const R='hogar360:rol:'+uid;let rol=null;
+  try{await db.doc('hogar/catalogos').get({source:'server'});rol='principal'}
+  catch(e){
+    if(e&&e.code==='permission-denied')rol='propio';
+    else{try{rol=localStorage.getItem(R)}catch(x){}if(!rol)throw e}
+  }
+  try{localStorage.setItem(R,rol)}catch(e){}
+  RUTA=rol==='propio'?'usuarios/'+uid+'/hogar/':'hogar/';
+  usarEspacio(rol==='propio'?LS_PRINCIPAL+'u:'+uid+':':LS_PRINCIPAL);
+  return rol;
+}
 async function initDb(){
   try{
     if(!window.claude||!window.claude.use){
@@ -350,8 +375,10 @@ async function initDb(){
       const auth=firebase.auth();
       let user=await new Promise(res=>{const off=auth.onAuthStateChanged(u=>{off();res(u)})});
       if(!user)user=await loginGate(auth);
-      DB=firebase.firestore();
-      KEYS.forEach(subscribe);S.tarjetas.forEach(c=>watchMov(c.id));setSync('Sincronizado');
+      const db=firebase.firestore();
+      const rol=await elegirEspacio(db,user.uid);
+      DB=db;
+      KEYS.forEach(subscribe);S.tarjetas.forEach(c=>watchMov(c.id));setSync(rol==='propio'?'Sincronizado · espacio propio':'Sincronizado');
       return;
     }
     window.claude.use('downloads').then(x=>{DL=x;if(x&&UI.sec==='hogar'&&UI.hogTab==='inventario')render()},()=>{});
@@ -1372,8 +1399,8 @@ function mvTotals(L){
 }
 const selOpts=(arr,cur,all)=>`<option value="">${all}</option>`+arr.map(o=>{const v=typeof o==='string'?o:o.v,l=typeof o==='string'?o:o.l;return `<option value="${esc(v)}"${v===cur?' selected':''}>${esc(l)}</option>`}).join('');
 function rFinanzas(){
-  const T=['conc','aux','msi','colegiaturas'].includes(UI.finTab)?UI.finTab:'mov';
-  return '<div class="chips" style="margin-top:0;margin-bottom:4px" role="tablist" aria-label="Finanzas">'+tbChip('finTab','mov','Movimientos',T)+tbChip('finTab','conc','Conciliación',T)+tbChip('finTab','aux','Auxiliares',T)+tbChip('finTab','msi','Meses sin intereses',T)+tbChip('finTab','colegiaturas','Colegiaturas',T)+'</div>'+(T==='conc'?rConciliacion():T==='aux'?rAuxiliares():T==='msi'?rMsi():T==='colegiaturas'?rColegiaturas():rMovimientos());
+  const T=['proy','conc','aux','msi','colegiaturas'].includes(UI.finTab)?UI.finTab:'mov';
+  return '<div class="chips" style="margin-top:0;margin-bottom:4px" role="tablist" aria-label="Finanzas">'+tbChip('finTab','mov','Movimientos',T)+tbChip('finTab','proy','Proyectar',T)+tbChip('finTab','conc','Conciliación',T)+tbChip('finTab','aux','Auxiliares',T)+tbChip('finTab','msi','Meses sin intereses',T)+tbChip('finTab','colegiaturas','Colegiaturas',T)+'</div>'+(T==='proy'?rProyectar():T==='conc'?rConciliacion():T==='aux'?rAuxiliares():T==='msi'?rMsi():T==='colegiaturas'?rColegiaturas():rMovimientos());
 }
 function rMovimientos(){
   if(!S.tarjetas.length)return ph('Movimientos','Ingresos, gastos y transferencias de tus tarjetas')+empty('Primero registra tus tarjetas','Agrégalas en Catálogos, en "Tarjetas y cuentas". Después podrás capturar sus movimientos aquí.');
@@ -1473,7 +1500,84 @@ function rMsi(){
 
 /* lo último capturado, para dejarlo puesto en la siguiente captura (mientras la app esté abierta) */
 let ULT_MOV=null;
-function movForm(cid,mid,pre){
+/* --- proyectar: movimientos previstos a cuatro semanas; no afectan saldos hasta pasarlos a la cuenta --- */
+const PY_DIAS=28;
+let ULT_PROY=null;
+const pyMax=()=>iso(addDays(today(),PY_DIAS));
+const pyDebito=()=>S.tarjetas.filter(c=>c.tipo==='Débito');
+const pyEf=(p,id)=>{const v=Number(p.monto)||0;if(p.tmov==='transf')return p.cuenta===id?-v:p.destino===id?v:0;return p.cuenta===id?(p.tmov==='ingreso'?v:-v):0};
+function rProyectar(){
+  const D=pyDebito(),hoy=TD(),max=pyMax();
+  const sub='Lo que esperas cobrar y pagar en las próximas cuatro semanas (hasta el '+fdate(max,fdateY)+'). No cambia tus saldos hasta que lo pases a la cuenta.';
+  if(!D.length)return ph('Proyectar',sub)+empty('Primero registra una cuenta de débito','Agrégala en Catálogos, en "Tarjetas y cuentas".');
+  const L=S.proyectados.slice().sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha)));
+  let h=ph('Proyectar',sub,'<button class="btn pri" data-act="py-new">+ Movimiento proyectado</button>');
+  const V=L.filter(p=>p.fecha<=max);
+  const ctas=D.map(c=>{const act=Number(c.saldo)||0;let ing=0,eg=0,bal=act,min=act;V.forEach(p=>{const e=pyEf(p,c.id);if(e>0)ing+=e;else eg-=e;bal+=e;min=Math.min(min,r2(bal))});return{c,act,ing:r2(ing),eg:r2(eg),fin:r2(bal),min:r2(min)}});
+  const sum=k=>r2(ctas.reduce((a,x)=>a+x[k],0));
+  h+=`<div class="stats">${stat(money(sum('act')),'Saldo actual en débito')}${stat(money(sum('ing')),'Entradas proyectadas')}${stat(money(sum('eg')),'Salidas proyectadas')}${stat(money(sum('fin')),'Saldo proyectado')}</div>`;
+  h+=gl('Por cuenta')+'<div class="list">'+ctas.map(x=>`<div class="row"><div class="main"><div class="t">${esc(acct(x.c))}</div><div class="s">Hoy ${money(x.act)} · entradas ${money(x.ing)} · salidas ${money(x.eg)}${x.min<0?' · <b style="color:var(--bad)">No alcanza: llega a '+money(x.min)+'</b>':''}</div></div><span class="tm"><b${x.fin<0?' style="color:var(--bad)"':''}>${money(x.fin)}</b></span></div>`).join('')+'</div>';
+  if(!L.length)return h+empty('Sin movimientos proyectados','Captura con "+ Movimiento proyectado" los pagos e ingresos que esperas.');
+  const nom=id=>{const c=byId('tarjetas',id);return c?acct(c):'Cuenta eliminada'};
+  const fila=p=>{
+    const tr=p.tmov==='transf',pos=p.tmov==='ingreso';
+    const s2=[nom(p.cuenta),tr?'Transferencia a '+nom(p.destino):(pos?'Ingreso':'Egreso'),p.categoria,p.area,p.persona].filter(Boolean).join(' · ');
+    return `<div class="row" data-act="py-edit" data-id="${p.id}"><div class="main"><div class="t">${esc(p.concepto)}</div><div class="s">${esc(fdate(p.fecha,fdateY))} · ${esc(s2)}</div></div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px"><span class="tm" style="${pos?'color:var(--ok)':''}"><b>${tr?'':pos?'+':'−'}${money(p.monto)}</b></span><button class="btn sm pri" data-act="py-pass" data-id="${p.id}">Pasar a la cuenta</button></div></div>`};
+  const venc=L.filter(p=>p.fecha<hoy);
+  if(venc.length)h+=gl('Vencidos sin pasar')+'<div class="list">'+venc.map(fila).join('')+'</div>';
+  const sem=p=>Math.min(3,Math.floor(Math.round((parse(p.fecha)-parse(hoy))/864e5)/7));
+  let acum=r2(sum('act')+venc.reduce((a,p)=>a+D.reduce((b,c)=>b+pyEf(p,c.id),0),0));
+  for(let i=0;i<4;i++){
+    const W=V.filter(p=>p.fecha>=hoy&&sem(p)===i);
+    W.forEach(p=>D.forEach(c=>{acum=r2(acum+pyEf(p,c.id))}));
+    const a=iso(addDays(today(),i*7)),b=i===3?max:iso(addDays(today(),i*7+6));
+    h+=gl('Semana '+(i+1)+' · '+esc(fdate(a))+' al '+esc(fdate(b)),'Saldo al cierre '+money(acum))+'<div class="list">'+(W.map(fila).join('')||'<div class="row"><div class="main s">Sin movimientos.</div></div>')+'</div>';
+  }
+  const fuera=L.filter(p=>p.fecha>max);
+  if(fuera.length)h+=gl('Después de cuatro semanas')+'<div class="list">'+fuera.map(fila).join('')+'</div>';
+  return h;
+}
+function pyForm(id){
+  const D=pyDebito();if(!D.length){toast('Primero registra una cuenta de débito');return}
+  const it=id?byId('proyectados',id):null,hoy=TD(),max=pyMax();
+  const u=ULT_PROY&&D.some(c=>c.id===ULT_PROY.cuenta)?ULT_PROY:null;
+  const vals=it?Object.assign({},it):Object.assign({tmov:'egreso',area:'',cuenta:D[0].id,destino:'',categoria:'',metodo:'Tarjeta',fecha:hoy},u||{});
+  const ctas=D.map(x=>({v:x.id,l:acct(x)}));
+  openForm({title:(it?'Editar':'Nuevo')+' movimiento proyectado',saveLabel:it?'Guardar cambios':'Proyectar',
+    fields:[
+      {k:'tmov',l:'Tipo',t:'select',full:1,opts:[{v:'egreso',l:'Egreso'},{v:'ingreso',l:'Ingreso'},{v:'transf',l:'Transferencia entre mis cuentas'}]},
+      {k:'area',l:'Área',t:'select',full:1,blank:'Sin área',opts:()=>cat('areas')},
+      {k:'cuenta',l:'Cuenta de débito',t:'select',full:1,opts:ctas},
+      {k:'destino',l:'Cuenta destino',t:'select',full:1,blank:'Selecciona una cuenta',opts:S.tarjetas.map(x=>({v:x.id,l:acct(x)}))},
+      {k:'categoria',l:'Categoría',t:'select',full:1,blank:'Sin categoría',opts:()=>cat('categoriasGasto')},
+      {k:'metodo',l:'Método de pago',t:'select',full:1,opts:()=>cat('metodosPago')},
+      {k:'fecha',l:'Fecha prevista',t:'date',req:1,full:1},
+      {k:'persona',l:'Persona o entidad',full:1,ph:'Nombre de la persona o entidad'},
+      {k:'concepto',l:'Descripción',req:1,full:1,ph:'Ej. Colegiatura, nómina, renta...'},
+      {k:'monto',l:'Monto (MXN)',t:'number',req:1,min:0.01,full:1,ph:'0.00'}],
+    values:vals,
+    onSave:o=>{
+      if(!(o.monto>0)){toast('El monto debe ser mayor a cero');return false}
+      const tr=o.tmov==='transf';
+      if(tr&&(!o.destino||o.destino===o.cuenta)){toast('Elige la cuenta destino, distinta a la de origen');return false}
+      if((!it||o.fecha!==it.fecha)&&(o.fecha<hoy||o.fecha>max)){toast('La fecha debe estar entre hoy y el '+fdate(max,fdateY));return false}
+      const data={tmov:o.tmov,area:o.area,cuenta:o.cuenta,destino:tr?o.destino:'',categoria:tr?'':o.categoria,metodo:o.metodo,fecha:o.fecha,persona:tr?'':o.persona,concepto:o.concepto,monto:o.monto};
+      if(!it)ULT_PROY={tmov:o.tmov,area:o.area,cuenta:o.cuenta,categoria:tr?((ULT_PROY&&ULT_PROY.categoria)||''):o.categoria,fecha:o.fecha};
+      const x=it&&byId('proyectados',it.id);
+      if(x)Object.assign(x,data);else S.proyectados.push(Object.assign({id:uid()},data));
+      save('proyectados');render();toast(it?'Cambios guardados':'Movimiento proyectado');
+    },
+    onDelete:it?()=>{S.proyectados=S.proyectados.filter(x=>x.id!==it.id);save('proyectados');render();toast('Eliminado')}:null});
+  const f=$('#mform'),W=n=>f.elements[n].closest('.fld');
+  const sync=()=>{const tr=f.elements.tmov.value==='transf';W('destino').style.display=tr?'':'none';W('categoria').style.display=tr?'none':'';W('persona').style.display=tr?'none':''};
+  f.elements.tmov.addEventListener('change',sync);sync();
+}
+function pyPass(id){
+  const p=byId('proyectados',id);if(!p)return;
+  if(!byId('tarjetas',p.cuenta)){toast('La cuenta ya no existe. Edita el movimiento y elige otra.');return}
+  movForm(null,null,{tmov:p.tmov,area:p.area,cuenta:p.cuenta,destino:p.destino,categoria:p.categoria,metodo:p.metodo,fecha:p.fecha>TD()?TD():p.fecha,persona:p.persona,concepto:p.concepto,monto:p.monto,msi:''},p.id);
+}
+function movForm(cid,mid,pre,pyId){
   if(!S.tarjetas.length){toast('Primero registra una tarjeta en Catálogos');return}
   const oc=cid?byId('tarjetas',cid):null,it=oc&&mid?ensureMov(cid).find(x=>x.id===mid):null;
   const cuentas=S.tarjetas.map(x=>({v:x.id,l:acct(x)}));
@@ -1516,6 +1620,7 @@ function movForm(cid,mid,pre){
         mirrorRemove(it);S['mov_'+cid]=S['mov_'+cid].filter(x=>x.id!==mid);save('mov_'+cid);
       }
       const m=Object.assign({id:it?it.id:uid()},data);if(it&&it.conc)m.conc=true;
+      if(pyId){S.proyectados=S.proyectados.filter(x=>x.id!==pyId);save('proyectados')}
       if(!it)ULT_MOV={tmov:o.tmov,area:o.area,cuenta:o.cuenta,categoria:tr?((ULT_MOV&&ULT_MOV.categoria)||''):o.categoria,fecha:o.fecha};
       ensureMov(tc.id).push(m);tc.saldo=r2((Number(tc.saldo)||0)+effOf(tc,m));
       if(tr)mirrorAdd(tc,m);
@@ -1867,6 +1972,9 @@ const ACT={
  'msi-edit':el=>{closeModal(true);movForm(el.dataset.id,el.dataset.key)},
  'msi-new':()=>{const c=S.tarjetas.find(x=>x.tipo==='Crédito');if(!c){toast('Primero registra una tarjeta de crédito');return}movForm(null,null,{tmov:'egreso',cuenta:c.id,msi:'6'})},
  'tb-cuenta':el=>{UI.auSel=[el.dataset.id];go('auxiliares')},
+ 'py-new':()=>pyForm(),
+ 'py-edit':el=>pyForm(el.dataset.id),
+ 'py-pass':el=>pyPass(el.dataset.id),
  'mv-new':()=>movForm(null,null),
  'mv-edit':el=>movForm(el.dataset.id,el.dataset.key),
  'mv-preset':el=>{const r=rangeFor(el.dataset.val);UI.mvDesde=r.d;UI.mvHasta=r.h;if(el.dataset.val==='todo'){UI.mvCuenta=UI.mvClase=UI.mvCat=UI.mvArea=UI.mvQ=UI.mvMetodo=''}render()},
