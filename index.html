@@ -301,7 +301,7 @@ S.tarjetas.forEach(c=>ensureMov(c.id));
 const hasData=v=>Array.isArray(v)?v.length>0:!!v&&Object.keys(v).length>0;
 const cat=k=>(S.catalogos&&S.catalogos[k])||CAT_DEF[k];
 function catSet(k,val){if(!S.catalogos||Array.isArray(S.catalogos))S.catalogos={};S.catalogos[k]=val;save('catalogos')}
-const VER='v39';
+const VER='v40';
 function setSync(t){const e=$('#sync');if(e)e.textContent=t+' · '+VER}
 const BROWSER_DL={save:o=>new Promise((ok,no)=>{try{const d=o.data,isT=typeof d==='string';const b=new Blob([d],{type:/\.pdf$/i.test(o.filename)?'application/pdf':isT?'text/plain;charset=utf-8':'application/octet-stream'});const u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download=o.filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);ok()}catch(e){no(e)}})};
 const W={};
@@ -1385,6 +1385,7 @@ function mvList(){
     if(UI.mvCat&&m.categoria!==UI.mvCat)return false;
     if(UI.mvArea&&m.area!==UI.mvArea)return false;
     if(UI.mvMetodo&&(m.metodo||'')!==UI.mvMetodo)return false;
+    if(UI.mvPersona&&!String(m.persona||'').toLowerCase().includes(UI.mvPersona.trim().toLowerCase()))return false;
     if(UI.mvDesde&&m.fecha<UI.mvDesde)return false;
     if(UI.mvHasta&&m.fecha>UI.mvHasta)return false;
     if(q&&![m.concepto,m.categoria,m.area,m.persona,c.alias].join(' ').toLowerCase().includes(q))return false;
@@ -1405,22 +1406,25 @@ function rFinanzas(){
 function rMovimientos(){
   if(!S.tarjetas.length)return ph('Movimientos','Ingresos, gastos y transferencias de tus tarjetas')+empty('Primero registra tus tarjetas','Agrégalas en Catálogos, en "Tarjetas y cuentas". Después podrás capturar sus movimientos aquí.');
   const L=mvList(),T=mvTotals(L);
-  let h=ph('Movimientos',L.length+(L.length===1?' movimiento':' movimientos')+' · ingresos '+money(T.ing)+' · gastos '+money(T.gas),
-    '<button class="btn" data-act="go" data-id="msi">Meses sin intereses</button>'+(L.length?'<button class="btn" data-act="mv-csv">Exportar CSV</button><button class="btn" data-act="mv-pdf">Imprimir PDF</button>':'')+'<button class="btn pri" data-act="mv-new">+ Nuevo movimiento</button>');
+  const ids=new Set(L.map(x=>x.m.id)),unicos=L.filter(({c,m})=>!(claseOf(c,m)==='transf_in'&&m.par&&ids.has(m.par)));
+  let h=ph('Movimientos',unicos.length+(unicos.length===1?' movimiento':' movimientos')+' · ingresos '+money2(T.ing)+' · egresos '+money2(T.gas),
+    (L.length?'<button class="btn" data-act="mv-csv">⬇ Exportar Excel</button><button class="btn" data-act="mv-pdf">🖨 Imprimir PDF</button>':'')+'<button class="btn pri" data-act="mv-new">+ Nuevo movimiento</button>');
   const V=UI.mvVista||'lista';
   h+=`<div class="fg" style="margin-top:12px">
    <div class="fld"><label for="mv-cuenta">Cuenta</label><select id="mv-cuenta" data-set="mvCuenta">${selOpts(S.tarjetas.map(c=>({v:c.id,l:acct(c)})),UI.mvCuenta||'','Todas')}</select></div>
-   <div class="fld"><label for="mv-clase">Tipo</label><select id="mv-clase" data-set="mvClase">${selOpts([{v:'gasto',l:'Gasto'},{v:'ingreso',l:'Depósito / Ingreso'},{v:'transf',l:'Transferencia'}],UI.mvClase||'','Todos')}</select></div>
+   <div class="fld"><label for="mv-clase">Tipo</label><select id="mv-clase" data-set="mvClase">${selOpts([{v:'gasto',l:'Egreso'},{v:'ingreso',l:'Ingreso'},{v:'transf',l:'Transferencia'}],UI.mvClase||'','Todos')}</select></div>
    <div class="fld"><label for="mv-cat">Categoría</label><select id="mv-cat" data-set="mvCat">${selOpts(cat('categoriasGasto'),UI.mvCat||'','Todas')}</select></div>
    <div class="fld"><label for="mv-area">Área</label><select id="mv-area" data-set="mvArea">${selOpts(cat('areas'),UI.mvArea||'','Todas')}</select></div>
-   <div class="fld"><label for="mv-met">Método de pago</label><select id="mv-met" data-set="mvMetodo">${selOpts(cat('metodosPago'),UI.mvMetodo||'','Todos')}</select></div>
+   <div class="fld"><label for="mv-met">Tipo de pago</label><select id="mv-met" data-set="mvMetodo">${selOpts(cat('metodosPago'),UI.mvMetodo||'','Todos')}</select></div>
    <div class="fld"><label for="mv-d">Desde</label><input id="mv-d" type="date" value="${esc(UI.mvDesde||'')}" data-set="mvDesde"></div>
    <div class="fld"><label for="mv-h">Hasta</label><input id="mv-h" type="date" value="${esc(UI.mvHasta||'')}" data-set="mvHasta"></div>
-   <div class="fld"><label for="mv-q">Buscar</label><input id="mv-q" type="search" placeholder="Concepto, persona…" value="${esc(UI.mvQ||'')}" data-set="mvQ" autocomplete="off"></div>
-   <div class="fld"><label for="mv-vista">Vista</label><select id="mv-vista" data-set="mvVista"><option value="lista"${V==='lista'?' selected':''}>Lista</option><option value="categoria"${V==='categoria'?' selected':''}>Por categoría</option><option value="cuenta"${V==='cuenta'?' selected':''}>Por cuenta</option></select></div></div>`;
-  h+='<div class="chips"><button class="chip" data-act="mv-preset" data-val="mes">Este mes</button><button class="chip" data-act="mv-preset" data-val="ant">Mes anterior</button><button class="chip" data-act="mv-preset" data-val="90">Últimos 90 días</button><button class="chip" data-act="mv-preset" data-val="todo">Todo / limpiar filtros</button></div>';
+   <div class="fld"><label for="mv-q">Buscar</label><input id="mv-q" type="search" placeholder="Descripción…" value="${esc(UI.mvQ||'')}" data-set="mvQ" autocomplete="off"></div>
+   <div class="fld"><label for="mv-vista">Vista</label><select id="mv-vista" data-set="mvVista"><option value="lista"${V==='lista'?' selected':''}>Lista</option><option value="categoria"${V==='categoria'?' selected':''}>Por categoría</option><option value="cuenta"${V==='cuenta'?' selected':''}>Por cuenta</option></select></div>
+   <div class="fld"><label for="mv-orden">Ordenar por</label><select id="mv-orden" data-set="mvOrden">${[['fecha','Fecha'],['monto','Monto'],['cuenta','Cuenta'],['categoria','Categoría'],['persona','Persona']].map(o=>`<option value="${o[0]}"${(UI.mvOrden||'fecha')===o[0]?' selected':''}>${o[1]}</option>`).join('')}</select></div>
+   <div class="fld"><label for="mv-dir">Dirección</label><select id="mv-dir" data-set="mvDir"><option value="desc">${(UI.mvOrden||'fecha')==='fecha'?'Más reciente a más antigua':'De mayor a menor'}</option><option value="asc"${UI.mvDir==='asc'?' selected':''}>${(UI.mvOrden||'fecha')==='fecha'?'Más antigua a más reciente':'De menor a mayor'}</option></select></div>
+   <div class="fld"><label for="mv-persona">Persona</label><input id="mv-persona" type="search" placeholder="Quién envió / a quién se dio" value="${esc(UI.mvPersona||'')}" data-set="mvPersona" autocomplete="off"></div></div>`;
+  h+='<div class="chips"><button class="chip" data-act="mv-preset" data-val="mes">Este mes</button><button class="chip" data-act="mv-preset" data-val="ant">Mes anterior</button><button class="chip" data-act="mv-preset" data-val="90">Últimos 90 días</button><button class="chip" data-act="mv-preset" data-val="todo">Limpiar</button></div>';
   if(!L.length)return h+empty('Sin movimientos','No hay movimientos con estos filtros.','','');
-  h+=`<div class="stats">${stat(money(T.ing),'Ingresos')}${stat(money(T.gas),'Gastos')}${stat(money(r2(T.ing-T.gas)),'Neto')}${stat(money(T.tr),'Transferencias enviadas')}</div>`;
   if(V==='categoria'){
     const t={};L.forEach(({c,m})=>{if(claseOf(c,m)!=='gasto')return;const k=m.categoria||'Sin categoría';t[k]=t[k]||{n:0,v:0};t[k].n++;t[k].v=r2(t[k].v+(Number(m.monto)||0))});
     const E=Object.entries(t).sort((a,b)=>b[1].v-a[1].v),tot=E.reduce((a,x)=>a+x[1].v,0)||1;
@@ -1430,13 +1434,26 @@ function rMovimientos(){
     const g={};L.forEach(x=>{const o=g[x.c.id]=g[x.c.id]||{c:x.c,L:[]};o.L.push(x)});
     return h+'<div class="list" style="margin-top:12px">'+Object.values(g).sort((a,b)=>a.c.alias.localeCompare(b.c.alias,'es')).map(o=>{const t=mvTotals(o.L);return `<div class="row"><div class="main"><div class="t">${esc(acct(o.c))}</div><div class="s">${o.L.length} movimientos · ingresos ${money(t.ing)} · gastos ${money(t.gas)}</div></div><span class="tm"><b>${money(r2(t.ing-t.gas))}</b></span></div>`}).join('')+'</div>';
   }
-  const MAX=300,shown=L.slice(0,MAX);
-  h+='<div class="list" style="margin-top:12px">'+shown.map(({c,m})=>{
-    const k=claseOf(c,m),g=claseGrp(k),pos=m.tipo==='abono';
-    const sub=[acct(c),claseTxt(c,m),m.categoria,m.area,m.metodo,m.persona].filter(Boolean).join(' · ');
-    return `<div class="row" data-act="mv-edit" data-id="${c.id}" data-key="${m.id}"><div class="main"><div class="t">${esc(m.concepto)}</div><div class="s">${esc(fdate(m.fecha,fdateY))} · ${esc(sub)}${m.conc?' · ✓ conciliado':''}</div></div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px"><span class="tm" style="${pos?'color:var(--ok)':''}"><b>${pos?'+':'−'}${money(m.monto)}</b></span><button class="btn sm" data-act="mv-edit" data-id="${c.id}" data-key="${m.id}" aria-label="Editar movimiento">Editar</button></div></div>`}).join('')+'</div>';
-  if(L.length>MAX)h+=`<p class="s" style="margin-top:8px">Mostrando los ${MAX} más recientes de ${L.length}. Usa los filtros o exporta para ver todo.</p>`;
+  const MAX=300,campo=UI.mvOrden||'fecha',dir=UI.mvDir==='asc'?1:-1;
+  const clave=({c,m})=>campo==='monto'?Number(m.monto)||0:campo==='cuenta'?c.alias:campo==='categoria'?m.categoria||'':campo==='persona'?m.persona||'':String(m.fecha);
+  const orden=unicos.slice().sort((a,b)=>{const x=clave(a),y=clave(b);return dir*(typeof x==='number'?x-y:x.localeCompare(y,'es'))||String(b.m.fecha).localeCompare(String(a.m.fecha))});
+  const shown=orden.slice(0,MAX);
+  h+='<div class="tbl" style="margin-top:12px"><table class="aux" style="min-width:920px"><thead><tr><th>Fecha</th><th>Cuenta</th><th>Tipo</th><th>Categoría</th><th>Persona</th><th>Descripción</th><th class="n">Monto</th><th></th></tr></thead><tbody>'+shown.map(({c,m})=>{
+    const k=claseOf(c,m),tr=isTransf(k),pos=m.tipo==='abono',otra=tr&&byId('tarjetas',m.contra);
+    const otraTxt=otra?otra.alias:'otra cuenta';
+    const cta=tr?(k==='transf_out'?c.alias+' → '+otraTxt:otraTxt+' → '+c.alias):c.alias;
+    const tipo=tr?'<span class="pill info">Transferencia</span>':k==='gasto'?'<span class="pill bad">Egreso</span>':'<span class="pill ok">Ingreso</span>';
+    const monto=tr?money2(m.monto):(pos?'+':'−')+money2(m.monto),color=tr?'':pos?'var(--ok)':'var(--bad)';
+    return `<tr><td style="white-space:nowrap">${dmy(m.fecha)}${m.conc?'<div title="Conciliado" style="color:var(--ok)">✓</div>':''}</td><td>${esc(cta)}${m.msi?`<div class="s">${m.msi} MSI</div>`:''}</td><td>${tipo}</td><td>${esc(tr?'—':m.categoria||'—')}${m.area?`<div class="s">📍 ${esc(m.area)}</div>`:''}</td><td>${m.persona&&!tr?`<span class="s">${k==='gasto'?'A':'De'}</span> ${esc(m.persona)}`:'—'}</td><td>${esc(m.concepto)}</td><td class="n" style="color:${color}">${monto}</td><td style="white-space:nowrap"><button class="btn sm" data-act="mv-edit" data-id="${c.id}" data-key="${m.id}">Editar</button> <button class="btn sm danger" data-act="mv-del" data-id="${c.id}" data-key="${m.id}">Eliminar</button></td></tr>`}).join('')+'</tbody></table></div>';
+  if(orden.length>MAX)h+=`<p class="s" style="margin-top:8px">Mostrando ${MAX} de ${orden.length}. Usa los filtros o exporta para ver todo.</p>`;
   return h;
+}
+function mvBorrar(cid,mid){
+  const it=ensureMov(cid).find(x=>x.id===mid);if(!it)return;
+  confirmBox('¿Eliminar "'+it.concepto+'" por '+money2(it.monto)+'? '+(it.par?'Es una transferencia: se quita de las dos cuentas.':'El saldo de la cuenta se ajusta.'),'Eliminar',()=>{
+    const card=byId('tarjetas',cid);if(card)card.saldo=r2((Number(card.saldo)||0)-effOf(card,it));
+    mirrorRemove(it);S['mov_'+cid]=S['mov_'+cid].filter(x=>x.id!==mid);save('mov_'+cid);save('tarjetas');render();toast('Eliminado');
+  });
 }
 
 /* --- meses sin intereses (MSI) --- */
@@ -2037,8 +2054,9 @@ const ACT={
  'py-bulk':()=>pyBulk(),
  'py-del':el=>confirmBox('¿Eliminar este estimado?','Eliminar',()=>pyQuitar(el.dataset.id)),
  'mv-new':()=>movForm(null,null),
+ 'mv-del':el=>mvBorrar(el.dataset.id,el.dataset.key),
  'mv-edit':el=>movForm(el.dataset.id,el.dataset.key),
- 'mv-preset':el=>{const r=rangeFor(el.dataset.val);UI.mvDesde=r.d;UI.mvHasta=r.h;if(el.dataset.val==='todo'){UI.mvCuenta=UI.mvClase=UI.mvCat=UI.mvArea=UI.mvQ=UI.mvMetodo=''}render()},
+ 'mv-preset':el=>{const r=rangeFor(el.dataset.val);UI.mvDesde=r.d;UI.mvHasta=r.h;if(el.dataset.val==='todo'){UI.mvCuenta=UI.mvClase=UI.mvCat=UI.mvArea=UI.mvQ=UI.mvMetodo=UI.mvPersona=UI.mvOrden=UI.mvDir=''}render()},
  'mv-csv':()=>{const L=mvList();if(!L.length)return;
    csvSave('movimientos-'+TD()+'.csv',['Fecha','Cuenta','Clase','Concepto','Categoría','Área','Método de pago','Persona','Cargo','Abono','Conciliado'],
      L.slice().sort((a,b)=>String(a.m.fecha).localeCompare(String(b.m.fecha))).map(({c,m})=>[m.fecha,c.alias,claseTxt(c,m),m.concepto,m.categoria,m.area,m.metodo,m.persona,m.tipo==='cargo'?m.monto:'',m.tipo==='abono'?m.monto:'',m.conc?'Sí':'']),'Movimientos exportados')},
