@@ -301,7 +301,7 @@ S.tarjetas.forEach(c=>ensureMov(c.id));
 const hasData=v=>Array.isArray(v)?v.length>0:!!v&&Object.keys(v).length>0;
 const cat=k=>(S.catalogos&&S.catalogos[k])||CAT_DEF[k];
 function catSet(k,val){if(!S.catalogos||Array.isArray(S.catalogos))S.catalogos={};S.catalogos[k]=val;save('catalogos')}
-const VER='v38';
+const VER='v39';
 function setSync(t){const e=$('#sync');if(e)e.textContent=t+' · '+VER}
 const BROWSER_DL={save:o=>new Promise((ok,no)=>{try{const d=o.data,isT=typeof d==='string';const b=new Blob([d],{type:/\.pdf$/i.test(o.filename)?'application/pdf':isT?'text/plain;charset=utf-8':'application/octet-stream'});const u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download=o.filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);ok()}catch(e){no(e)}})};
 const W={};
@@ -1500,82 +1500,140 @@ function rMsi(){
 
 /* lo último capturado, para dejarlo puesto en la siguiente captura (mientras la app esté abierta) */
 let ULT_MOV=null;
-/* --- proyectar: movimientos previstos a cuatro semanas; no afectan saldos hasta pasarlos a la cuenta --- */
-const PY_DIAS=28;
-let ULT_PROY=null;
-const pyMax=()=>iso(addDays(today(),PY_DIAS));
+/* --- proyectar: estimado a 5 semanas por cuenta de débito; no afecta saldos hasta pasarlo a Movimientos --- */
+const PY_SEM=5,PY_DIAS=PY_SEM*7,PY_COL=['#1F5E8C','#E58A1F','#1E7A4F','#B3321F','#7A4FB5','#8A6D3B'];
+let ULT_PROY=null,PY_SEL=new Set();
+const pyDia=n=>iso(addDays(today(),n));
 const pyDebito=()=>S.tarjetas.filter(c=>c.tipo==='Débito');
+const money2=n=>(r2(Number(n)||0)||0).toLocaleString('es-MX',{style:'currency',currency:'MXN',minimumFractionDigits:2,maximumFractionDigits:2});
+const dmy=s=>String(s).split('-').reverse().join('/');
 const pyEf=(p,id)=>{const v=Number(p.monto)||0;if(p.tmov==='transf')return p.cuenta===id?-v:p.destino===id?v:0;return p.cuenta===id?(p.tmov==='ingreso'?v:-v):0};
+const pyNom=id=>{const c=byId('tarjetas',id);return c?c.alias:'cuenta eliminada'};
+/* filas de una cuenta: estimados + movimientos reales con fecha futura */
+function pyCalc(c){
+  const hoy=TD(),fin=pyDia(PY_DIAS),fut=movs(c.id).filter(m=>m.fecha>hoy);
+  const hoySaldo=r2((Number(c.saldo)||0)-fut.reduce((a,m)=>a+effOf(c,m),0));
+  const L=S.proyectados.filter(p=>p.fecha<=fin&&(p.cuenta===c.id||(p.tmov==='transf'&&p.destino===c.id))).map(p=>{
+    const tr=p.tmov==='transf';
+    return{id:p.id,fecha:p.fecha,persona:p.persona,desc:(tr?(p.cuenta===c.id?'Traspaso a '+pyNom(p.destino):'Traspaso desde '+pyNom(p.cuenta))+' · ':'')+p.concepto,ef:pyEf(p,c.id),rep:p.rep}
+  }).concat(fut.filter(m=>m.fecha<=fin).map(m=>({id:m.id,real:true,fecha:m.fecha,persona:m.persona,desc:m.concepto,ef:effOf(c,m)})))
+   .sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha)));
+  let bal=hoySaldo,min=hoySaldo,minF=hoy;
+  L.forEach(x=>{bal=r2(bal+x.ef);x.saldo=bal;if(bal<min){min=bal;minF=x.fecha<hoy?hoy:x.fecha}});
+  return{c,hoy:hoySaldo,L,fin:bal,min,minF};
+}
+const pySaldoAl=(R,f)=>R.L.reduce((a,x)=>x.fecha<=f?x.saldo:a,R.hoy);
+function pyChart(D){
+  const R=D.map(pyCalc),pts=R.map(r=>Array.from({length:PY_DIAS+1},(_,i)=>i?pySaldoAl(r,pyDia(i)):r.hoy));
+  const all=[0].concat(...pts),lo=Math.min(...all),hi=Math.max(...all,lo+1);
+  const W=720,H=300,ML=80,MR=12,MT=12,MB=28,X=i=>ML+i/PY_DIAS*(W-ML-MR),Y=v=>MT+(hi-v)/(hi-lo)*(H-MT-MB);
+  let g='';
+  for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4;g+=`<line x1="${ML}" x2="${W-MR}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${ML-6}" y="${Y(v)+4}" text-anchor="end" font-size="11" fill="var(--muted)">${esc(money(v))}</text>`}
+  for(let i=0;i<=PY_SEM;i++)g+=`<text x="${X(i*7)}" y="${H-8}" text-anchor="${i===PY_SEM?'end':'middle'}" font-size="11" fill="var(--muted)">${dmy(pyDia(i*7)).slice(0,5)}</text>`;
+  pts.forEach((p,k)=>{g+=`<path d="M${X(0)} ${Y(p[0])}${p.slice(1).map((v,i)=>`H${X(i+1)}V${Y(v)}`).join('')}" fill="none" stroke="${PY_COL[k%PY_COL.length]}" stroke-width="2.5"/>`});
+  return `<div class="card" style="margin-top:12px"><svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto" role="img" aria-label="Saldo estimado por cuenta">${g}</svg><div style="display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:8px">${R.map((r,k)=>`<span class="s"><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${PY_COL[k%PY_COL.length]}"></span> ${esc(acct(r.c))} · cierra en <b>${money2(r.fin)}</b></span>`).join('')}</div></div>`;
+}
 function rProyectar(){
-  const D=pyDebito(),hoy=TD(),max=pyMax();
-  const sub='Lo que esperas cobrar y pagar en las próximas cuatro semanas (hasta el '+fdate(max,fdateY)+'). No cambia tus saldos hasta que lo pases a la cuenta.';
-  if(!D.length)return ph('Proyectar',sub)+empty('Primero registra una cuenta de débito','Agrégala en Catálogos, en "Tarjetas y cuentas".');
-  const L=S.proyectados.slice().sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha)));
-  let h=ph('Proyectar',sub,'<button class="btn pri" data-act="py-new">+ Movimiento proyectado</button>');
-  const V=L.filter(p=>p.fecha<=max);
-  const ctas=D.map(c=>{const act=Number(c.saldo)||0;let ing=0,eg=0,bal=act,min=act;V.forEach(p=>{const e=pyEf(p,c.id);if(e>0)ing+=e;else eg-=e;bal+=e;min=Math.min(min,r2(bal))});return{c,act,ing:r2(ing),eg:r2(eg),fin:r2(bal),min:r2(min)}});
-  const sum=k=>r2(ctas.reduce((a,x)=>a+x[k],0));
-  h+=`<div class="stats">${stat(money(sum('act')),'Saldo actual en débito')}${stat(money(sum('ing')),'Entradas proyectadas')}${stat(money(sum('eg')),'Salidas proyectadas')}${stat(money(sum('fin')),'Saldo proyectado')}</div>`;
-  h+=gl('Por cuenta')+'<div class="list">'+ctas.map(x=>`<div class="row"><div class="main"><div class="t">${esc(acct(x.c))}</div><div class="s">Hoy ${money(x.act)} · entradas ${money(x.ing)} · salidas ${money(x.eg)}${x.min<0?' · <b style="color:var(--bad)">No alcanza: llega a '+money(x.min)+'</b>':''}</div></div><span class="tm"><b${x.fin<0?' style="color:var(--bad)"':''}>${money(x.fin)}</b></span></div>`).join('')+'</div>';
-  if(!L.length)return h+empty('Sin movimientos proyectados','Captura con "+ Movimiento proyectado" los pagos e ingresos que esperas.');
-  const nom=id=>{const c=byId('tarjetas',id);return c?acct(c):'Cuenta eliminada'};
-  const fila=p=>{
-    const tr=p.tmov==='transf',pos=p.tmov==='ingreso';
-    const s2=[nom(p.cuenta),tr?'Transferencia a '+nom(p.destino):(pos?'Ingreso':'Egreso'),p.categoria,p.area,p.persona].filter(Boolean).join(' · ');
-    return `<div class="row" data-act="py-edit" data-id="${p.id}"><div class="main"><div class="t">${esc(p.concepto)}</div><div class="s">${esc(fdate(p.fecha,fdateY))} · ${esc(s2)}</div></div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px"><span class="tm" style="${pos?'color:var(--ok)':''}"><b>${tr?'':pos?'+':'−'}${money(p.monto)}</b></span><button class="btn sm pri" data-act="py-pass" data-id="${p.id}">Pasar a la cuenta</button></div></div>`};
-  const venc=L.filter(p=>p.fecha<hoy);
-  if(venc.length)h+=gl('Vencidos sin pasar')+'<div class="list">'+venc.map(fila).join('')+'</div>';
-  const sem=p=>Math.min(3,Math.floor(Math.round((parse(p.fecha)-parse(hoy))/864e5)/7));
-  let acum=r2(sum('act')+venc.reduce((a,p)=>a+D.reduce((b,c)=>b+pyEf(p,c.id),0),0));
-  for(let i=0;i<4;i++){
-    const W=V.filter(p=>p.fecha>=hoy&&sem(p)===i);
-    W.forEach(p=>D.forEach(c=>{acum=r2(acum+pyEf(p,c.id))}));
-    const a=iso(addDays(today(),i*7)),b=i===3?max:iso(addDays(today(),i*7+6));
-    h+=gl('Semana '+(i+1)+' · '+esc(fdate(a))+' al '+esc(fdate(b)),'Saldo al cierre '+money(acum))+'<div class="list">'+(W.map(fila).join('')||'<div class="row"><div class="main s">Sin movimientos.</div></div>')+'</div>';
+  const D=pyDebito(),hoy=TD(),fin=pyDia(PY_DIAS);
+  const sub='Cómo quedaría cada cuenta de débito en las próximas 5 semanas. Lo que captures aquí es solo un estimado: no cambia tus saldos reales.';
+  if(!D.length)return ph('Proyección',sub)+empty('Primero registra una cuenta de débito','Agrégala en Catálogos, en "Tarjetas y cuentas".');
+  const c=D.find(x=>x.id===UI.pyCta)||D[0],V=UI.pyVista==='graf'?'graf':'cta';
+  let h=ph('Proyección',sub,'<button class="btn pri" data-act="py-new">+ Movimiento estimado</button>');
+  h+='<div class="chips">'+tbChip('pyVista','cta','Por cuenta',V)+tbChip('pyVista','graf','Gráfica comparativa',V)+'</div>';
+  if(V==='graf')return h+pyChart(D);
+  const R=pyCalc(c);
+  h+=`<div class="fg" style="margin-top:8px"><div class="fld"><label for="py-cta">Cuenta de débito</label><select id="py-cta" data-set="pyCta">${D.map(x=>`<option value="${x.id}"${x===c?' selected':''}>${esc(acct(x))}</option>`).join('')}</select></div></div><p class="s" style="margin:6px 0 12px">Periodo: ${dmy(pyDia(1))} al ${dmy(fin)}</p>`;
+  const card=(t,v,extra)=>`<div class="card"><div class="s">${t}</div><div style="font:700 22px/1.3 var(--f-disp);font-variant-numeric:tabular-nums${v<0?';color:var(--bad)':''}">${money2(v)}</div>${extra?`<div class="s">${extra}</div>`:''}</div>`;
+  h+=`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px">${card('Saldo hoy ('+dmy(hoy)+')',R.hoy)}${card('Saldo proyectado al '+dmy(fin),R.fin)}${card('Saldo más bajo',R.min,'('+dmy(R.minF)+')')}</div>`;
+  h+=gl('Resumen por semana')+'<div class="tbl"><table class="aux" style="min-width:560px"><thead><tr><th>Semana</th><th>Fechas</th><th class="n">Entradas</th><th class="n">Salidas</th><th class="n">Saldo al cierre</th></tr></thead><tbody>';
+  for(let i=0;i<PY_SEM;i++){
+    const a=pyDia(i*7+1),b=pyDia(i*7+7),W=R.L.filter(x=>x.fecha<=b&&(i===0||x.fecha>=a));
+    const en=W.reduce((t,x)=>t+(x.ef>0?x.ef:0),0),sa=W.reduce((t,x)=>t+(x.ef<0?-x.ef:0),0);
+    h+=`<tr><td>Semana ${i+1}</td><td>${dmy(a)} – ${dmy(b)}</td><td class="n" style="color:var(--ok)">${money2(en)}</td><td class="n" style="color:var(--bad)">${money2(sa)}</td><td class="n"><b>${money2(pySaldoAl(R,b))}</b></td></tr>`;
   }
-  const fuera=L.filter(p=>p.fecha>max);
-  if(fuera.length)h+=gl('Después de cuatro semanas')+'<div class="list">'+fuera.map(fila).join('')+'</div>';
+  h+='</tbody></table></div>';
+  const sel=R.L.filter(x=>!x.real&&PY_SEL.has(x.id)).length;
+  h+=`<div class="card" style="margin-top:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn pri" data-act="py-bulk"${sel?'':' disabled'}>Pasar a Movimientos (${sel})</button><span class="s">Marca los estimados que quieras registrar como movimientos reales. Es opcional: los que no marques se quedan aquí.</span></div>`;
+  h+=gl('Movimientos de las próximas 5 semanas');
+  if(!R.L.length)h+='<div class="empty"><p>Sin movimientos en esta cuenta. Captúralos con "+ Movimiento estimado".</p></div>';
+  else h+='<div class="tbl"><table class="aux" style="min-width:720px"><thead><tr><th></th><th>Fecha</th><th>Persona</th><th>Descripción</th><th class="n">Cargo</th><th class="n">Abono</th><th class="n">Saldo</th></tr></thead><tbody>'+R.L.map(x=>{
+    const acc=x.real?`<button class="btn sm" data-act="mv-edit" data-id="${c.id}" data-key="${x.id}">Editar</button>`:`<button class="btn sm" data-act="py-edit" data-id="${x.id}">Editar</button> <button class="btn sm" data-act="py-pass" data-id="${x.id}">Pasar a real</button> <button class="btn sm danger" data-act="py-del" data-id="${x.id}" aria-label="Eliminar">×</button>`;
+    const tag=x.real?' <span class="pill ok">Real</span>':(x.fecha<hoy?' <span class="pill bad">Vencido</span>':'')+(x.rep?' <span class="pill info" title="Movimiento que se repite">↻</span>':'');
+    return `<tr><td>${x.real?'':`<input type="checkbox" data-act="py-sel" data-id="${x.id}" aria-label="Marcar"${PY_SEL.has(x.id)?' checked':''}>`}</td><td>${dmy(x.fecha)}</td><td>${esc(x.persona||'')}</td><td>${esc(x.desc)}${tag}<div style="margin-top:6px;white-space:nowrap">${acc}</div></td><td class="n" style="color:var(--bad)">${x.ef<0?money2(-x.ef):''}</td><td class="n" style="color:var(--ok)">${x.ef>0?money2(x.ef):''}</td><td class="n"><b${x.saldo<0?' style="color:var(--bad)"':''}>${money2(x.saldo)}</b></td></tr>`}).join('')+'</tbody></table></div>';
+  const mas=S.proyectados.filter(p=>p.fecha>fin&&(p.cuenta===c.id||p.destino===c.id)).length;
+  h+=`<p class="s" style="margin-top:8px">Las filas marcadas "Real" ya están registradas en Movimientos con fecha futura. ↻ = movimiento que se repite.${mas?' Hay '+mas+' estimado(s) posteriores a este periodo; aparecerán conforme avancen las semanas.':''}</p>`;
   return h;
 }
 function pyForm(id){
   const D=pyDebito();if(!D.length){toast('Primero registra una cuenta de débito');return}
-  const it=id?byId('proyectados',id):null,hoy=TD(),max=pyMax();
+  const it=id?byId('proyectados',id):null,hoy=TD();
   const u=ULT_PROY&&D.some(c=>c.id===ULT_PROY.cuenta)?ULT_PROY:null;
-  const vals=it?Object.assign({},it):Object.assign({tmov:'egreso',area:'',cuenta:D[0].id,destino:'',categoria:'',metodo:'Tarjeta',fecha:hoy},u||{});
-  const ctas=D.map(x=>({v:x.id,l:acct(x)}));
-  openForm({title:(it?'Editar':'Nuevo')+' movimiento proyectado',saveLabel:it?'Guardar cambios':'Proyectar',
-    fields:[
-      {k:'tmov',l:'Tipo',t:'select',full:1,opts:[{v:'egreso',l:'Egreso'},{v:'ingreso',l:'Ingreso'},{v:'transf',l:'Transferencia entre mis cuentas'}]},
-      {k:'area',l:'Área',t:'select',full:1,blank:'Sin área',opts:()=>cat('areas')},
-      {k:'cuenta',l:'Cuenta de débito',t:'select',full:1,opts:ctas},
-      {k:'destino',l:'Cuenta destino',t:'select',full:1,blank:'Selecciona una cuenta',opts:S.tarjetas.map(x=>({v:x.id,l:acct(x)}))},
-      {k:'categoria',l:'Categoría',t:'select',full:1,blank:'Sin categoría',opts:()=>cat('categoriasGasto')},
-      {k:'metodo',l:'Método de pago',t:'select',full:1,opts:()=>cat('metodosPago')},
-      {k:'fecha',l:'Fecha prevista',t:'date',req:1,full:1},
-      {k:'persona',l:'Persona o entidad',full:1,ph:'Nombre de la persona o entidad'},
-      {k:'concepto',l:'Descripción',req:1,full:1,ph:'Ej. Colegiatura, nómina, renta...'},
-      {k:'monto',l:'Monto (MXN)',t:'number',req:1,min:0.01,full:1,ph:'0.00'}],
-    values:vals,
+  const sel=D.find(x=>x.id===UI.pyCta)||D[0];
+  const vals=it?Object.assign({},it):Object.assign({tmov:'egreso',area:'',destino:'',categoria:'',metodo:'Tarjeta',fecha:hoy,frec:'7'},u||{},{cuenta:sel.id});
+  const fields=[
+    {k:'tmov',l:'Tipo',t:'select',full:1,opts:[{v:'egreso',l:'Egreso'},{v:'ingreso',l:'Ingreso'},{v:'transf',l:'Transferencia entre mis cuentas'}]},
+    {k:'area',l:'Área',t:'select',full:1,blank:'Sin área',opts:()=>cat('areas')},
+    {k:'cuenta',l:'Cuenta de débito',t:'select',full:1,opts:D.map(x=>({v:x.id,l:acct(x)}))},
+    {k:'destino',l:'Cuenta destino',t:'select',full:1,blank:'Selecciona una cuenta',opts:S.tarjetas.map(x=>({v:x.id,l:acct(x)}))},
+    {k:'categoria',l:'Categoría',t:'select',full:1,blank:'Sin categoría',opts:()=>cat('categoriasGasto')},
+    {k:'metodo',l:'Método de pago',t:'select',full:1,opts:()=>cat('metodosPago')},
+    {k:'fecha',l:'Fecha prevista',t:'date',req:1,full:1},
+    {k:'persona',l:'Persona o entidad',full:1,ph:'Nombre de la persona o entidad'},
+    {k:'concepto',l:'Descripción',req:1,full:1,ph:'Ej. Colegiatura, nómina, renta...'},
+    {k:'monto',l:'Monto (MXN)',t:'number',req:1,min:0.01,full:1,ph:'0.00'}];
+  if(!it)fields.push({k:'repetir',l:'Repetir en un rango de fechas',t:'check'},
+    {k:'frec',l:'Frecuencia',t:'select',full:1,opts:[{v:'7',l:'Semanal'},{v:'15',l:'Quincenal'},{v:'mes',l:'Mensual'}]},
+    {k:'hasta',l:'Repetir hasta',t:'date',full:1});
+  openForm({title:(it?'Editar':'Nuevo')+' movimiento estimado',saveLabel:it?'Guardar cambios':'Registrar estimado',fields,values:vals,
     onSave:o=>{
       if(!(o.monto>0)){toast('El monto debe ser mayor a cero');return false}
       const tr=o.tmov==='transf';
       if(tr&&(!o.destino||o.destino===o.cuenta)){toast('Elige la cuenta destino, distinta a la de origen');return false}
-      if((!it||o.fecha!==it.fecha)&&(o.fecha<hoy||o.fecha>max)){toast('La fecha debe estar entre hoy y el '+fdate(max,fdateY));return false}
-      const data={tmov:o.tmov,area:o.area,cuenta:o.cuenta,destino:tr?o.destino:'',categoria:tr?'':o.categoria,metodo:o.metodo,fecha:o.fecha,persona:tr?'':o.persona,concepto:o.concepto,monto:o.monto};
+      if((!it||o.fecha!==it.fecha)&&o.fecha<hoy){toast('La fecha no puede ser anterior a hoy');return false}
+      const data={tmov:o.tmov,area:o.area,cuenta:o.cuenta,destino:tr?o.destino:'',categoria:tr?'':o.categoria,metodo:o.metodo,persona:o.persona,concepto:o.concepto,monto:o.monto};
+      let fechas=[o.fecha];
+      if(!it&&o.repetir){
+        if(!o.hasta||o.hasta<o.fecha||o.hasta>addMonths(o.fecha,12)){toast('"Repetir hasta" debe estar entre la fecha prevista y un año después');return false}
+        fechas=[];
+        for(let i=0;i<60;i++){const f=o.frec==='mes'?addMonths(o.fecha,i):iso(addDays(parse(o.fecha),i*Number(o.frec)));if(f>o.hasta)break;fechas.push(f)}
+      }
       if(!it)ULT_PROY={tmov:o.tmov,area:o.area,cuenta:o.cuenta,categoria:tr?((ULT_PROY&&ULT_PROY.categoria)||''):o.categoria,fecha:o.fecha};
       const x=it&&byId('proyectados',it.id);
-      if(x)Object.assign(x,data);else S.proyectados.push(Object.assign({id:uid()},data));
-      save('proyectados');render();toast(it?'Cambios guardados':'Movimiento proyectado');
+      if(x)Object.assign(x,data,{fecha:o.fecha});
+      else fechas.forEach(f=>S.proyectados.push(Object.assign({id:uid(),fecha:f},data,fechas.length>1?{rep:true}:{})));
+      UI.pyCta=o.cuenta;save('proyectados');render();toast(it?'Cambios guardados':fechas.length>1?fechas.length+' estimados registrados':'Estimado registrado');
     },
-    onDelete:it?()=>{S.proyectados=S.proyectados.filter(x=>x.id!==it.id);save('proyectados');render();toast('Eliminado')}:null});
+    onDelete:it?()=>pyQuitar(it.id):null});
   const f=$('#mform'),W=n=>f.elements[n].closest('.fld');
-  const sync=()=>{const tr=f.elements.tmov.value==='transf';W('destino').style.display=tr?'':'none';W('categoria').style.display=tr?'none':'';W('persona').style.display=tr?'none':''};
-  f.elements.tmov.addEventListener('change',sync);sync();
+  const sync=()=>{
+    const tr=f.elements.tmov.value==='transf';W('destino').style.display=tr?'':'none';W('categoria').style.display=tr?'none':'';
+    if(!it){const r=f.elements.repetir.checked;W('frec').style.display=W('hasta').style.display=r?'':'none'}
+  };
+  f.elements.tmov.addEventListener('change',sync);if(!it)f.elements.repetir.addEventListener('change',sync);sync();
 }
+function pyQuitar(id){S.proyectados=S.proyectados.filter(x=>x.id!==id);PY_SEL.delete(id);save('proyectados');render();toast('Eliminado')}
 function pyPass(id){
   const p=byId('proyectados',id);if(!p)return;
   if(!byId('tarjetas',p.cuenta)){toast('La cuenta ya no existe. Edita el movimiento y elige otra.');return}
-  movForm(null,null,{tmov:p.tmov,area:p.area,cuenta:p.cuenta,destino:p.destino,categoria:p.categoria,metodo:p.metodo,fecha:p.fecha>TD()?TD():p.fecha,persona:p.persona,concepto:p.concepto,monto:p.monto,msi:''},p.id);
+  movForm(null,null,{tmov:p.tmov,area:p.area,cuenta:p.cuenta,destino:p.destino,categoria:p.categoria,metodo:p.metodo,fecha:p.fecha,persona:p.persona,concepto:p.concepto,monto:p.monto,msi:''},p.id);
+}
+function pyRegistrar(p){
+  const tc=byId('tarjetas',p.cuenta),tr=p.tmov==='transf';
+  if(!tc||(tr&&!byId('tarjetas',p.destino)))return false;
+  const clase=tr?'transf_out':p.tmov==='egreso'?'gasto':'deposito';
+  const m={id:uid(),fecha:p.fecha,concepto:p.concepto,categoria:tr?'':p.categoria,area:p.area,persona:tr?'':p.persona,metodo:p.metodo,monto:p.monto,clase,tipo:tipoOfClase(clase)};
+  if(tr)m.contra=p.destino;
+  ensureMov(tc.id).push(m);tc.saldo=r2((Number(tc.saldo)||0)+effOf(tc,m));
+  if(tr)mirrorAdd(tc,m);
+  save('mov_'+tc.id);save('tarjetas');return true;
+}
+function pyBulk(){
+  const D=pyDebito(),c=D.find(x=>x.id===UI.pyCta)||D[0];if(!c)return;
+  const ids=pyCalc(c).L.filter(x=>!x.real&&PY_SEL.has(x.id)).map(x=>x.id);if(!ids.length)return;
+  confirmBox('¿Registrar '+ids.length+(ids.length===1?' estimado':' estimados')+' en Movimientos con su fecha prevista? Cambiarán tus saldos.','Registrar',()=>{
+    let n=0;ids.forEach(id=>{const p=byId('proyectados',id);if(p&&pyRegistrar(p)){n++;S.proyectados=S.proyectados.filter(x=>x.id!==id);PY_SEL.delete(id)}});
+    save('proyectados');render();toast(n+(n===1?' movimiento registrado':' movimientos registrados'));
+  });
 }
 function movForm(cid,mid,pre,pyId){
   if(!S.tarjetas.length){toast('Primero registra una tarjeta en Catálogos');return}
@@ -1975,6 +2033,9 @@ const ACT={
  'py-new':()=>pyForm(),
  'py-edit':el=>pyForm(el.dataset.id),
  'py-pass':el=>pyPass(el.dataset.id),
+ 'py-sel':el=>{if(el.checked)PY_SEL.add(el.dataset.id);else PY_SEL.delete(el.dataset.id);render()},
+ 'py-bulk':()=>pyBulk(),
+ 'py-del':el=>confirmBox('¿Eliminar este estimado?','Eliminar',()=>pyQuitar(el.dataset.id)),
  'mv-new':()=>movForm(null,null),
  'mv-edit':el=>movForm(el.dataset.id,el.dataset.key),
  'mv-preset':el=>{const r=rangeFor(el.dataset.val);UI.mvDesde=r.d;UI.mvHasta=r.h;if(el.dataset.val==='todo'){UI.mvCuenta=UI.mvClase=UI.mvCat=UI.mvArea=UI.mvQ=UI.mvMetodo=''}render()},
