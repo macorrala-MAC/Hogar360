@@ -292,7 +292,7 @@ const S={};
 const LS_PRINCIPAL='hogar360:v1:';
 let LS=(()=>{try{return localStorage.getItem('hogar360:espacio')||LS_PRINCIPAL}catch(e){return LS_PRINCIPAL}})();
 let RUTA='hogar/';
-let DB=null,DL=null,READONLY=false,NEED_RENDER=false;
+let DB=null,DL=null,AUTH=null,READONLY=false,NEED_RENDER=false;
 const lsGet=k=>{try{const v=localStorage.getItem(LS+k);return v?JSON.parse(v):null}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(LS+k,JSON.stringify(v))}catch(e){}};
 KEYS.forEach(k=>{const v=lsGet(k);S[k]=v!=null?v:(k==='catalogos'?{}:[])});
@@ -301,7 +301,7 @@ S.tarjetas.forEach(c=>ensureMov(c.id));
 const hasData=v=>Array.isArray(v)?v.length>0:!!v&&Object.keys(v).length>0;
 const cat=k=>(S.catalogos&&S.catalogos[k])||CAT_DEF[k];
 function catSet(k,val){if(!S.catalogos||Array.isArray(S.catalogos))S.catalogos={};S.catalogos[k]=val;save('catalogos')}
-const VER='v43';
+const VER='v44';
 function setSync(t){const e=$('#sync');if(e)e.textContent=t+' · '+VER}
 const BROWSER_DL={save:o=>new Promise((ok,no)=>{try{const d=o.data,isT=typeof d==='string';const b=new Blob([d],{type:/\.pdf$/i.test(o.filename)?'application/pdf':isT?'text/plain;charset=utf-8':'application/octet-stream'});const u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download=o.filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);ok()}catch(e){no(e)}})};
 const W={};
@@ -314,8 +314,8 @@ function save(k){
 }
 async function flush(k){
   const w=W[k];if(w.busy)return;w.busy=true;
-  try{while(w.dirty){w.dirty=false;await DB.doc(RUTA+k).set({items:clone(S[k]),v:Date.now()})}setSync('Guardado')}
-  catch(e){setSync('No se pudo guardar');toast('No se pudo guardar en la nube. Intenta de nuevo.')}
+  try{while(w.dirty){w.dirty=false;await DB.doc(RUTA+k).set({items:clone(S[k]),v:Date.now()});w.fail=false}setSync('Guardado')}
+  catch(e){w.fail=true;setSync('No se pudo guardar');toast('No se pudo guardar en la nube. Intenta de nuevo.')}
   finally{w.busy=false}
 }
 const seeded={};
@@ -343,6 +343,34 @@ function loginGate(auth){
     };
     f.e.focus();
   });
+}
+/* Cierre de sesión: primero confirma que todo llegó a la nube; luego borra la copia local de esta cuenta. */
+async function guardarPendientes(ms){
+  const fin=Date.now()+ms;
+  Object.keys(W).forEach(k=>{const w=W[k];if(w.fail)w.dirty=true;if(w.dirty&&!w.busy){clearTimeout(w.t);flush(k)}});
+  while(Object.values(W).some(w=>w.busy||w.dirty)){
+    if(Date.now()>fin)return false;
+    await new Promise(r=>setTimeout(r,100));
+  }
+  return !Object.values(W).some(w=>w.fail);
+}
+function borrarCopiaLocal(){
+  try{
+    Object.keys(localStorage).filter(k=>k.startsWith(LS)&&!(LS===LS_PRINCIPAL&&k.startsWith(LS_PRINCIPAL+'u:'))).forEach(k=>localStorage.removeItem(k));
+    localStorage.removeItem('hogar360:espacio');
+  }catch(e){}
+}
+let SALIENDO=false;
+async function cerrarSesion(){
+  if(SALIENDO)return;
+  SALIENDO=true;setSync('Cerrando sesión…');
+  try{
+    if(!DB||!(await guardarPendientes(8000))){setSync('No se cerró la sesión');toast('Hay cambios sin guardar. Revisa tu conexión e intenta de nuevo.');return}
+    await AUTH.signOut();
+    borrarCopiaLocal();
+    location.reload();
+  }catch(e){setSync('No se cerró la sesión');toast('No se pudo cerrar la sesión. Intenta de nuevo.')}
+  finally{SALIENDO=false}
 }
 function usarEspacio(pref){
   try{localStorage.setItem('hogar360:espacio',pref)}catch(e){}
@@ -372,7 +400,7 @@ async function initDb(){
       if(!window.firebase){setSync('Error: no cargó Firebase SDK');return}
       if(!window.HOGAR_FIREBASE||!window.HOGAR_FIREBASE.projectId){setSync('Error: falta firebase-config.js');return}
       firebase.initializeApp(window.HOGAR_FIREBASE);
-      const auth=firebase.auth();
+      const auth=firebase.auth();AUTH=auth;
       let user=await new Promise(res=>{const off=auth.onAuthStateChanged(u=>{off();res(u)})});
       if(!user)user=await loginGate(auth);
       const db=firebase.firestore();
@@ -2287,6 +2315,7 @@ const ACT={
   };r.readAsText(fl)};f.click()},
  'close':()=>closeModal(),
  'salir':async()=>{
+   if(AUTH){confirmBox('¿Cerrar sesión? Para volver a entrar necesitarás tu correo y contraseña.','Cerrar sesión',cerrarSesion);return}
    try{await Promise.all(Object.keys(W).filter(k=>W[k]&&(W[k].t||W[k].dirty)).map(k=>{clearTimeout(W[k].t);W[k].dirty=true;return flush(k)}))}catch(e){}
    if(document.getElementById('bye'))return;
    const o=document.createElement('div');o.id='bye';o.setAttribute('role','dialog');o.setAttribute('aria-label','Sesión cerrada');
