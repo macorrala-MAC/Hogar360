@@ -301,7 +301,7 @@ S.tarjetas.forEach(c=>ensureMov(c.id));
 const hasData=v=>Array.isArray(v)?v.length>0:!!v&&Object.keys(v).length>0;
 const cat=k=>(S.catalogos&&S.catalogos[k])||CAT_DEF[k];
 function catSet(k,val){if(!S.catalogos||Array.isArray(S.catalogos))S.catalogos={};S.catalogos[k]=val;save('catalogos')}
-const VER='v40';
+const VER='v41';
 function setSync(t){const e=$('#sync');if(e)e.textContent=t+' · '+VER}
 const BROWSER_DL={save:o=>new Promise((ok,no)=>{try{const d=o.data,isT=typeof d==='string';const b=new Blob([d],{type:/\.pdf$/i.test(o.filename)?'application/pdf':isT?'text/plain;charset=utf-8':'application/octet-stream'});const u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download=o.filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);ok()}catch(e){no(e)}})};
 const W={};
@@ -1796,34 +1796,37 @@ function cnData(){
   const corte=UI.cnCorte||TD(),libros=auxData(c,'0000-01-01',corte).fin;
   const L=movs(c.id).filter(m=>m.fecha<=corte).sort((a,b)=>String(b.fecha).localeCompare(String(a.fecha)));
   const pend=L.filter(m=>!m.conc),efp=r2(pend.reduce((a,m)=>a+effOf(c,m),0)),concl=r2(libros-efp);
-  const has=UI.cnSaldo!==undefined&&UI.cnSaldo!==''&&!isNaN(Number(UI.cnSaldo)),est=has?Number(UI.cnSaldo):null;
+  const txt=String(UI.cnSaldo==null?'':UI.cnSaldo).replace(/[$,\s]/g,''),has=/^-?(\d+\.?\d*|\.\d+)$/.test(txt),est=has?r2(Number(txt)):null;
   return{c,corte,libros,L,pend,efp,concl,has,est,dif:has?r2(est-concl):null};
 }
 function rConciliacion(){
   let h=ph('Conciliación','Compara tus movimientos registrados contra tu estado de cuenta');
   if(!S.tarjetas.length)return h+empty('Aún no hay tarjetas','Registra tus tarjetas en Catálogos, en "Tarjetas y cuentas".');
   if(!UI.cnCorte)UI.cnCorte=TD();
-  h+=`<div class="fg" style="margin-top:12px"><div class="fld full"><label for="cn-cuenta">Cuenta</label><select id="cn-cuenta" data-set="cnCuenta"><option value="">Selecciona una cuenta</option>${S.tarjetas.map(c=>`<option value="${esc(c.id)}"${c.id===UI.cnCuenta?' selected':''}>${esc(acct(c))}</option>`).join('')}</select></div>
+  h+=`<div class="fg" style="margin-top:12px"><div class="fld"><label for="cn-cuenta">Cuenta</label><select id="cn-cuenta" data-set="cnCuenta"><option value="">Selecciona una cuenta</option>${S.tarjetas.map(c=>`<option value="${esc(c.id)}"${c.id===UI.cnCuenta?' selected':''}>${esc(acct(c))}</option>`).join('')}</select></div>
    <div class="fld"><label for="cn-corte">Fecha de corte</label><input id="cn-corte" type="date" value="${esc(UI.cnCorte)}" data-set="cnCorte"></div>
-   <div class="fld"><label for="cn-saldo">Saldo según estado de cuenta</label><input id="cn-saldo" type="number" step="any" inputmode="decimal" placeholder="0.00" value="${esc(UI.cnSaldo==null?'':UI.cnSaldo)}" data-set="cnSaldo"></div></div>`;
+   <div class="fld"><label for="cn-saldo">Saldo según estado de cuenta</label><div style="display:flex;gap:8px"><input id="cn-saldo" type="text" inputmode="decimal" placeholder="0.00" value="${esc(UI.cnSaldo==null?'':UI.cnSaldo)}" data-set="cnSaldo" autocomplete="off" style="flex:1;min-width:0"><button class="btn" data-act="cn-signo" title="Cambiar a negativo o positivo" aria-label="Cambiar signo">±</button></div></div></div>`;
   const D=cnData();
   if(!D)h+='<div class="empty" style="margin-top:12px"><p>Elige una cuenta para comparar tus movimientos contra tu estado de cuenta bancario.</p></div>';
   else{
-    h+=`<article class="card" style="margin-top:12px"><div class="tc-h"><div class="t">${esc(D.c.alias)} · al ${esc(fdate(D.corte,fdateY))}</div>${D.has?`<span class="pill ${D.dif===0?'ok':'warn'}">${D.dif===0?'Conciliada':'Con diferencia'}</span>`:''}</div>`;
-    h+=`<div class="stats" style="margin-top:10px">${stat(D.has?money(D.est):'—','Saldo según estado')}${stat(money(D.concl),'Saldo conciliado (con ✓)')}${stat(D.pend.length+' · '+money(D.efp),'Sin conciliar (núm. · efecto)')}${stat(D.has?money(D.dif):'—','Diferencia')}</div>`;
-    h+=`<p class="s" style="margin:8px 0 12px">${!D.has?'Captura el saldo de tu estado de cuenta y marca con ✓ los movimientos que aparecen en él.':D.dif===0?'El saldo del estado de cuenta coincide con los movimientos marcados.':'La diferencia es el estado de cuenta menos lo conciliado. Revisa los movimientos sin ✓ o el saldo capturado.'}</p>`;
-    h+=`<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="cn-marcar" data-val="1">Marcar todos</button><button class="btn sm" data-act="cn-marcar" data-val="0">Quitar marcas</button><button class="btn sm pri" data-act="cn-save"${D.has?'':' disabled'}>Guardar conciliación</button></div></article>`;
-    const V=UI.cnVer||'todos',rows=V==='pend'?D.L.filter(m=>!m.conc):D.L;
-    h+=`<div class="chips"><button class="chip${V==='todos'?' on':''}" data-act="set" data-name="cnVer" data-val="todos">Todos (${D.L.length})</button><button class="chip${V==='pend'?' on':''}" data-act="set" data-name="cnVer" data-val="pend">Sin conciliar (${D.pend.length})</button></div>`;
-    h+='<div class="tbl"><table class="aux"><thead><tr><th style="width:34px" title="Conciliado">✓</th><th>Fecha</th><th>Concepto</th><th class="n">Cargos</th><th class="n">Abonos</th><th></th></tr></thead><tbody>';
+    const card=(t,v,color)=>`<div class="card"><div class="s" style="text-transform:uppercase;letter-spacing:.05em;font-size:11px">${t}</div><div style="font:700 21px/1.4 var(--f-disp);font-variant-numeric:tabular-nums${color?';color:'+color:''}">${v}</div></div>`;
+    h+=`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:12px">${card('Saldo total en la app',money2(D.libros))}${card('Saldo conciliado (sin pendientes)',money2(D.concl))}${card('Saldo según banco',D.has?money2(D.est):'—')}${card('Diferencia',D.has?money2(D.dif):'—',D.has?(D.dif===0?'var(--ok)':'var(--bad)'):'')}${card('Movimientos pendientes',String(D.pend.length))}</div>`;
+    const todos=UI.cnVer!=='pend',rows=todos?D.L:D.L.filter(m=>!m.conc);
+    h+=`<div style="display:flex;gap:8px 16px;flex-wrap:wrap;align-items:center;margin:14px 0 10px"><label style="display:flex;gap:8px;align-items:center;margin-right:auto"><input type="checkbox" data-act="cn-ver"${todos?' checked':''}> Mostrar también los movimientos ya conciliados</label><button class="btn sm" data-act="cn-marcar" data-val="1">Marcar todos</button><button class="btn sm" data-act="cn-marcar" data-val="0">Quitar marcas</button></div>`;
+    h+='<div class="tbl"><table class="aux"><thead><tr><th style="width:34px"></th><th>Fecha</th><th>Concepto</th><th class="n">Monto</th><th>Estado</th><th></th></tr></thead><tbody>';
     if(!rows.length)h+='<tr><td colspan="6" class="s" style="text-align:center;padding:18px">'+(D.L.length?'Todo está conciliado.':'Sin movimientos a esta fecha.')+'</td></tr>';
-    rows.forEach(m=>{const cg=m.tipo==='cargo';h+=`<tr><td data-act="cn-tog" data-key="${m.id}"><input type="checkbox" data-act="cn-tog" data-key="${m.id}"${m.conc?' checked':''} aria-label="Conciliado"></td><td>${esc(fdate(m.fecha))}</td><td>${esc(m.concepto)}<div class="s">${esc(claseTxt(D.c,m))}</div></td><td class="n">${cg?money(m.monto):''}</td><td class="n ab">${cg?'':money(m.monto)}</td><td><button class="btn sm" data-act="mv-edit" data-id="${D.c.id}" data-key="${m.id}">Editar</button></td></tr>`});
-    h+='</tbody></table></div>';
+    rows.forEach(m=>{
+      const k=claseOf(D.c,m),tr=isTransf(k),pos=m.tipo==='abono';
+      const titulo=tr?CLASES[k]:(m.categoria||CLASES[k]);
+      const sub=[m.concepto,m.persona&&!tr?(pos?'De: ':'A: ')+m.persona:''].filter(Boolean).map(x=>`<div class="s">${esc(x)}</div>`).join('');
+      h+=`<tr><td data-act="cn-tog" data-key="${m.id}"><input type="checkbox" data-act="cn-tog" data-key="${m.id}"${m.conc?' checked':''} aria-label="Conciliado"></td><td style="white-space:nowrap">${dmy(m.fecha)}</td><td>${esc(titulo)}${sub}</td><td class="n" style="color:var(${pos?'--ok':'--bad'})">${pos?'+':'−'}${money2(m.monto)}</td><td><span class="pill ${m.conc?'ok':'warn'}">${m.conc?'Conciliado':'Pendiente'}</span></td><td><button class="btn sm" data-act="mv-edit" data-id="${D.c.id}" data-key="${m.id}">Editar</button></td></tr>`});
+    h+=`</tbody></table></div><div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn pri" data-act="cn-save"${D.has?'':' disabled'}>Guardar conciliación</button></div>`;
+    if(!D.has)h+='<p class="s" style="text-align:right;margin-top:4px">Para guardar, captura el saldo de tu estado de cuenta.</p>';
   }
   const H=S.concil.slice().sort((a,b)=>String(b.corte).localeCompare(String(a.corte))||String(b.creada).localeCompare(String(a.creada))).slice(0,5);
   h+='<article class="card" style="margin-top:16px"><div class="t" style="margin-bottom:8px">Historial de conciliaciones <span class="s" style="font-weight:500">— últimas 5</span></div>';
   if(!H.length)h+='<p class="s">Aún no has guardado ninguna conciliación.</p>';
-  else h+='<div class="tbl"><table class="aux" style="min-width:520px"><thead><tr><th>Corte</th><th>Cuenta</th><th class="n">Saldo banco</th><th class="n">Saldo libros</th><th class="n">Diferencia</th></tr></thead><tbody>'+H.map(x=>`<tr data-act="cn-del" data-id="${x.id}"><td>${esc(fdate(x.corte,fdateY))}</td><td>${esc(x.alias)}</td><td class="n">${money(x.banco)}</td><td class="n">${money(x.libros)}</td><td class="n"><span class="pill ${x.dif===0?'ok':'warn'}">${money(x.dif)}</span></td></tr>`).join('')+'</tbody></table></div><p class="s" style="margin-top:8px">Toca una fila para eliminarla del historial.</p>';
+  else h+='<div class="tbl"><table class="aux" style="min-width:520px"><thead><tr><th>Corte</th><th>Cuenta</th><th class="n">Saldo banco</th><th class="n">Saldo conciliado</th><th class="n">Diferencia</th></tr></thead><tbody>'+H.map(x=>`<tr data-act="cn-del" data-id="${x.id}"><td>${esc(fdate(x.corte,fdateY))}</td><td>${esc(x.alias)}</td><td class="n">${money2(x.banco)}</td><td class="n">${money2(x.libros)}</td><td class="n"><span class="pill ${x.dif===0?'ok':'warn'}">${money2(x.dif)}</span></td></tr>`).join('')+'</tbody></table></div><p class="s" style="margin-top:8px">Toca una fila para eliminarla del historial.</p>';
   return h+'</article>';
 }
 function catTarjetas(){
@@ -2080,6 +2083,8 @@ const ACT={
    csvSave('auxiliares-'+UI.auDesde+'_a_'+UI.auHasta+'.csv',['Cuenta','Fecha','Clase','Concepto','Categoría','Área','Persona','Cargo','Abono','Saldo'],
      L.map(({c,m,saldo})=>[c.alias,m.fecha,claseTxt(c,m),m.concepto,m.categoria,m.area,m.persona,m.tipo==='cargo'?m.monto:'',m.tipo==='abono'?m.monto:'',saldo]),'Auxiliares exportados')},
  'cn-tog':el=>{const D=cnData();if(!D)return;const m=movs(D.c.id).find(x=>x.id===el.dataset.key);if(!m)return;if(m.conc)delete m.conc;else m.conc=true;save('mov_'+D.c.id);render()},
+ 'cn-ver':el=>{UI.cnVer=el.checked?'todos':'pend';render()},
+ 'cn-signo':()=>{const t=String(UI.cnSaldo||'');UI.cnSaldo=t.startsWith('-')?t.slice(1):'-'+t;UI.focus='cn-saldo';render()},
  'cn-marcar':el=>{const D=cnData();if(!D)return;const on=el.dataset.val==='1';let n=0;
    D.L.forEach(m=>{if(!!m.conc!==on){if(on)m.conc=true;else delete m.conc;n++}});save('mov_'+D.c.id);render();toast(n?(on?n+' movimientos marcados':n+' marcas quitadas'):'Nada que cambiar')},
  'cn-save':()=>{const D=cnData();if(!D||!D.has)return;
