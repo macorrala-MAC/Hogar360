@@ -301,7 +301,7 @@ S.tarjetas.forEach(c=>ensureMov(c.id));
 const hasData=v=>Array.isArray(v)?v.length>0:!!v&&Object.keys(v).length>0;
 const cat=k=>(S.catalogos&&S.catalogos[k])||CAT_DEF[k];
 function catSet(k,val){if(!S.catalogos||Array.isArray(S.catalogos))S.catalogos={};S.catalogos[k]=val;save('catalogos')}
-const VER='v41';
+const VER='v42';
 function setSync(t){const e=$('#sync');if(e)e.textContent=t+' · '+VER}
 const BROWSER_DL={save:o=>new Promise((ok,no)=>{try{const d=o.data,isT=typeof d==='string';const b=new Blob([d],{type:/\.pdf$/i.test(o.filename)?'application/pdf':isT?'text/plain;charset=utf-8':'application/octet-stream'});const u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download=o.filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);ok()}catch(e){no(e)}})};
 const W={};
@@ -1155,7 +1155,7 @@ function rCatalogos(){
     }
     return `<article class="card"><div class="t" style="margin-bottom:10px">${esc(c.t)}</div>${body}</article>`;
   }).join('')+'</div>';
-  h+=`<article class="card" style="margin-top:14px"><div class="t" style="margin-bottom:6px">Respaldo de datos</div><p class="s" style="margin-bottom:10px">Guarda todos tus datos en un archivo para tenerlos a salvo o pasarlos a otro equipo.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn" data-act="bk-exp">Exportar respaldo</button><button class="btn" data-act="bk-imp">Importar respaldo</button></div><input type="file" id="bkfile" accept=".json,application/json" style="display:none"></article>`;
+  h+=`<article class="card" style="margin-top:14px"><div class="t" style="margin-bottom:6px">Respaldo de datos</div><p class="s" style="margin-bottom:10px">Guarda todos tus datos en un archivo para tenerlos a salvo o pasarlos a otro equipo.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn" data-act="bk-exp">Exportar respaldo</button><button class="btn" data-act="bk-imp">Importar respaldo</button></div><input type="file" id="bkfile" accept=".json,application/json" style="display:none"><p class="s" style="margin:14px 0 10px">Respaldo completo: un archivo ZIP con tus datos y los archivos de la app (su desarrollo).</p><button class="btn pri" data-act="bk-full">Respaldo completo (ZIP)</button></article>`;
   return h;
 }
 function catObjForm(k,id){
@@ -1987,13 +1987,55 @@ window.addEventListener('hashchange',()=>{const s=location.hash.slice(1);if(s&&s
 
 /* ---------- acciones ---------- */
 const byId=(k,id)=>S[k].find(x=>x.id===id);
+function bkDatos(){
+  const out={app:'hogar360',fmt:1,fecha:new Date().toISOString(),data:{}};
+  Object.keys(S).forEach(k=>{if(KEYS.includes(k)||/^mov_/.test(k))out.data[k]=S[k]});
+  return JSON.stringify(out);
+}
+/* ZIP sin compresión: lista de [nombre, bytes] */
+function zipCrear(files){
+  const T=new Uint32Array(256).map((_,n)=>{let c=n;for(let i=0;i<8;i++)c=c&1?0xEDB88320^(c>>>1):c>>>1;return c>>>0});
+  const crc=d=>{let c=~0;for(let i=0;i<d.length;i++)c=T[(c^d[i])&255]^(c>>>8);return (~c)>>>0};
+  const h=new Date(),hora=(h.getHours()<<11)|(h.getMinutes()<<5)|(h.getSeconds()>>1),dia=((h.getFullYear()-1980)<<9)|((h.getMonth()+1)<<5)|h.getDate();
+  const reg=(n,v)=>{const a=new Uint8Array(n),d=new DataView(a.buffer);let p=0;v.forEach(([x,t])=>{t===4?d.setUint32(p,x,true):d.setUint16(p,x,true);p+=t});return a};
+  const partes=[],indice=[];let pos=0;
+  files.forEach(([nom,d])=>{
+    const nb=new TextEncoder().encode(nom),c=crc(d);
+    const com=[[20,2],[0x800,2],[0,2],[hora,2],[dia,2],[c,4],[d.length,4],[d.length,4],[nb.length,2],[0,2]];
+    partes.push(reg(30,[[0x04034b50,4],...com]),nb,d);
+    indice.push(reg(46,[[0x02014b50,4],[20,2],...com,[0,2],[0,2],[0,2],[0,4],[pos,4]]),nb);
+    pos+=30+nb.length+d.length;
+  });
+  const tam=indice.reduce((t,a)=>t+a.length,0);
+  const todo=[...partes,...indice,reg(22,[[0x06054b50,4],[0,2],[0,2],[files.length,2],[files.length,2],[tam,4],[pos,4],[0,2]])];
+  const z=new Uint8Array(pos+tam+22);let p=0;todo.forEach(a=>{z.set(a,p);p+=a.length});
+  return z;
+}
+async function respaldoCompleto(){
+  if(!DL){toast('La descarga no está disponible aquí');return}
+  toast('Preparando respaldo…');
+  const txt=t=>new TextEncoder().encode(t);
+  const files=[['datos/respaldo-hogar360-'+TD()+'.json',txt(bkDatos())]],faltan=[];
+  for(const n of ['index.html','firebase-config.js','firestore.rules','manifest.json','icon-192.png','icon-512.png','apple-touch-icon.png']){
+    try{const r=await fetch(n,{cache:'no-store'});if(!r.ok)throw 0;files.push(['app/'+n,new Uint8Array(await r.arrayBuffer())])}
+    catch(e){faltan.push(n)}
+  }
+  files.push(['LEEME.txt',txt(['RESPALDO COMPLETO HOGAR 360 ('+VER+', '+TD()+')','',
+    'datos/  Tus datos. Para recuperarlos: Catálogos > Respaldo de datos > Importar respaldo.',
+    'app/    Los archivos de la app. Para volver a publicarla, súbelos a GitHub:',
+    '        https://github.com/macorrala-MAC/Hogar360','',
+    'Las reglas de seguridad vigentes están en la consola de Firebase (Firestore > Reglas).',
+    'El archivo app/firestore.rules puede ser una versión anterior: no lo publiques sin revisarlo.','',
+    'No incluye las cuentas ni contraseñas de acceso.',
+    faltan.length?'\nNO SE PUDIERON INCLUIR: '+faltan.join(', '):''].join('\r\n'))]);
+  DL.save({filename:'hogar360-completo-'+TD()+'.zip',data:zipCrear(files)}).then(()=>toast(faltan.length?'Respaldo incompleto: faltan '+faltan.length+' archivos':'Respaldo completo guardado'),e=>{if(!e||e.code!=='declined')toast('No se pudo guardar el respaldo')});
+}
 const ACT={
  'bk-exp':()=>{
   if(!DL){toast('La descarga no está disponible aquí');return}
-  const out={app:'hogar360',fmt:1,fecha:new Date().toISOString(),data:{}};
-  Object.keys(S).forEach(k=>{if(KEYS.includes(k)||/^mov_/.test(k))out.data[k]=S[k]});
-  DL.save({filename:'respaldo-hogar360-'+TD()+'.json',data:JSON.stringify(out)}).then(()=>toast('Respaldo guardado'),e=>{if(!e||e.code!=='declined')toast('No se pudo guardar el respaldo')});
+  DL.save({filename:'respaldo-hogar360-'+TD()+'.json',data:bkDatos()}).then(()=>toast('Respaldo guardado'),e=>{if(!e||e.code!=='declined')toast('No se pudo guardar el respaldo')});
  },
+ 'bk-full':()=>{respaldoCompleto()},
  'bk-imp':()=>{const f=$('#bkfile');if(!f)return;f.value='';f.onchange=()=>{const fl=f.files[0];if(!fl)return;const r=new FileReader();r.onload=()=>{
    let o;try{o=JSON.parse(r.result)}catch(e){o=null}
    if(!o||o.app!=='hogar360'||!o.data){toast('El archivo no es un respaldo de Hogar 360');return}
