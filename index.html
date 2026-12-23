@@ -1471,6 +1471,8 @@ function rMsi(){
   return h;
 }
 
+/* lo último capturado, para dejarlo puesto en la siguiente captura (mientras la app esté abierta) */
+let ULT_MOV=null;
 function movForm(cid,mid,pre){
   if(!S.tarjetas.length){toast('Primero registra una tarjeta en Catálogos');return}
   const oc=cid?byId('tarjetas',cid):null,it=oc&&mid?ensureMov(cid).find(x=>x.id===mid):null;
@@ -1481,7 +1483,8 @@ function movForm(cid,mid,pre){
     vals=Object.assign({},it,{tmov:tr?'transf':(claseGrp(k)==='gasto'?'egreso':'ingreso'),cuenta:tr&&k==='transf_in'?it.contra:cid,destino:tr?(k==='transf_in'?cid:it.contra):'',metodo:it.metodo||'Tarjeta',msi:it.msi?String(it.msi):''});
   }else{
     const st=oc||byId('tarjetas',UI.mvCuenta)||S.tarjetas[0];
-    vals=Object.assign({tmov:'egreso',area:'',cuenta:st.id,destino:'',categoria:'',metodo:'Tarjeta',fecha:TD(),msi:''},pre||{});
+    const u=ULT_MOV&&!cid&&byId('tarjetas',ULT_MOV.cuenta)?ULT_MOV:null;
+    vals=Object.assign({tmov:'egreso',area:'',cuenta:st.id,destino:'',categoria:'',metodo:'Tarjeta',fecha:TD(),msi:''},u||{},pre||{});
   }
   openForm({title:(it?'Editar':'Nuevo')+' movimiento',saveLabel:it?'Guardar cambios':'Registrar movimiento',
     fields:[
@@ -1513,6 +1516,7 @@ function movForm(cid,mid,pre){
         mirrorRemove(it);S['mov_'+cid]=S['mov_'+cid].filter(x=>x.id!==mid);save('mov_'+cid);
       }
       const m=Object.assign({id:it?it.id:uid()},data);if(it&&it.conc)m.conc=true;
+      if(!it)ULT_MOV={tmov:o.tmov,area:o.area,cuenta:o.cuenta,categoria:tr?((ULT_MOV&&ULT_MOV.categoria)||''):o.categoria,fecha:o.fecha};
       ensureMov(tc.id).push(m);tc.saldo=r2((Number(tc.saldo)||0)+effOf(tc,m));
       if(tr)mirrorAdd(tc,m);
       save('mov_'+tc.id);save('tarjetas');render();toast(it?'Cambios guardados':'Movimiento registrado');
@@ -1861,7 +1865,7 @@ const ACT={
  /* movimientos, conciliación y auxiliares */
  'msi-open':el=>msiDetail(el.dataset.id,el.dataset.key),
  'msi-edit':el=>{closeModal(true);movForm(el.dataset.id,el.dataset.key)},
- 'msi-new':()=>{const c=S.tarjetas.find(x=>x.tipo==='Crédito');if(!c){toast('Primero registra una tarjeta de crédito');return}movForm(null,null,{cuenta:c.id,msi:'6'})},
+ 'msi-new':()=>{const c=S.tarjetas.find(x=>x.tipo==='Crédito');if(!c){toast('Primero registra una tarjeta de crédito');return}movForm(null,null,{tmov:'egreso',cuenta:c.id,msi:'6'})},
  'tb-cuenta':el=>{UI.auSel=[el.dataset.id];go('auxiliares')},
  'mv-new':()=>movForm(null,null),
  'mv-edit':el=>movForm(el.dataset.id,el.dataset.key),
